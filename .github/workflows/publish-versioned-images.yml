@@ -1,0 +1,222 @@
+name: Publish versioned SITL images
+
+# Build the supported-version matrix and publish
+# ghcr.io/<owner>/ardupilot-sitl-docker:<version> plus :latest for
+# linux/amd64 and linux/arm64 on merge to the default branch.
+#
+# Companion to docker-image.yml, which handles per-PR smoke builds and the
+# master :latest channel from the Dockerfile's default VERSION_TAG. This
+# workflow only publishes the explicit version matrix below.
+
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+    inputs:
+      update_latest:
+        description: "Also update :latest from the first matrix entry (default: true on master, false otherwise)"
+        required: false
+        default: "auto"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-versioned-images-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      versions: ${{ steps.matrix.outputs.versions }}
+      image: ${{ steps.matrix.outputs.image }}
+      update_latest: ${{ steps.matrix.outputs.update_latest }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Resolve the supported-version matrix and image reference
+        id: matrix
+        env:
+          UPDATE_LATEST_INPUT: ${{ inputs.update_latest }}
+        run: |
+          # Keep this list in sync with README.md's "Supported ArduPilot versions".
+          # Each entry: {"tag": "<Docker tag>", "version_tag": "<upstream git ref>"}.
+          versions='[{"tag":"4.5.7","version_tag":"Copter-4.5.7"}]'
+          echo "versions=$versions" >> "$GITHUB_OUTPUT"
+          echo "image=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
+          update_latest=false
+          case "$UPDATE_LATEST_INPUT" in
+            true) update_latest=true ;;
+            false) update_latest=false ;;
+            auto|"")
+              if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/heads/master ]]; then
+                update_latest=true
+              fi
+              ;;
+          esac
+          echo "update_latest=$update_latest" >> "$GITHUB_OUTPUT"
+          printf 'Matrix: `%s`\n' "$versions" >> "$GITHUB_STEP_SUMMARY"
+
+  build:
+    name: ${{ matrix.version.tag }} / ${{ matrix.architecture }}
+    needs: prepare
+    strategy:
+      fail-fast: false
+      matrix:
+        version: ${{ fromJson(needs.prepare.outputs.versions) }}
+        architecture: [amd64, arm64]
+        include:
+          - architecture: amd64
+            runner: ubuntu-24.04
+          - architecture: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 180
+    permissions:
+      contents: read
+      packages: write
+    env:
+      PLATFORM: linux/${{ matrix.architecture }}
+      IMAGE: ${{ needs.prepare.outputs.image }}
+      TAG: ${{ matrix.version.tag }}
+      VERSION_TAG: ${{ matrix.version.version_tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Resolve upstream ArduPilot commit for ${{ matrix.version.version_tag }}
+        id: upstream
+        run: |
+          git init --bare "$RUNNER_TEMP/ardupilot-source"
+          git -C "$RUNNER_TEMP/ardupilot-source" fetch --depth 1 --filter=blob:none \
+            https://github.com/ArduPilot/ardupilot.git "$VERSION_TAG"
+          echo "sha=$(git -C "$RUNNER_TEMP/ardupilot-source" rev-parse FETCH_HEAD)" >> "$GITHUB_OUTPUT"
+      - name: Require a native Docker host
+        run: |
+          architecture=$(docker info --format '{{.Architecture}}')
+          case "$architecture" in
+            x86_64) architecture=amd64 ;;
+            aarch64) architecture=arm64 ;;
+          esac
+          test "$(docker info --format '{{.OSType}}')/$architecture" = "$PLATFORM"
+      - name: Reclaim hosted-runner disk for the simulator build
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc
+          df -h /
+      - name: Build the native simulator for ${{ matrix.version.tag }}
+        run: |
+          docker build --platform "$PLATFORM" \
+            --build-arg "VERSION_TAG=${{ steps.upstream.outputs.sha }}" \
+            --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --label "ai.gambit.ardupilot.revision=${{ steps.upstream.outputs.sha }}" \
+            --label "ai.gambit.ardupilot.version=$VERSION_TAG" \
+            --tag "$IMAGE:$TAG-${{ matrix.architecture }}" .
+      - name: Check native binaries and copter heartbeat
+        run: |
+          bash tests/smoke-image.sh "$IMAGE:$TAG-${{ matrix.architecture }}" \
+            "$PLATFORM" "$RUNNER_TEMP/smoke" "${{ steps.upstream.outputs.sha }}"
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Publish the per-arch tag
+        run: |
+          docker push "$IMAGE:$TAG-${{ matrix.architecture }}"
+          mkdir -p "$RUNNER_TEMP/digests"
+          docker image inspect "$IMAGE:$TAG-${{ matrix.architecture }}" --format '{{json .RepoDigests}}' \
+            | jq -er --arg prefix "$IMAGE@" \
+              '[.[] | select(startswith($prefix))] | if length == 1 then .[0] else error("Ambiguous image digest") end' \
+            > "$RUNNER_TEMP/digests/${TAG}-${{ matrix.architecture }}.txt"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: versioned-digest-${{ matrix.version.tag }}-${{ matrix.architecture }}
+          path: ${{ runner.temp }}/digests
+          if-no-files-found: error
+          retention-days: 30
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: versioned-smoke-${{ matrix.version.tag }}-${{ matrix.architecture }}
+          path: ${{ runner.temp }}/smoke
+          if-no-files-found: ignore
+          retention-days: 30
+
+  publish:
+    name: Combine ${{ matrix.version.tag }} manifest
+    needs: [prepare, build]
+    strategy:
+      fail-fast: false
+      matrix:
+        version: ${{ fromJson(needs.prepare.outputs.versions) }}
+    runs-on: ubuntu-latest
+    permissions:
+      packages: write
+    env:
+      IMAGE: ${{ needs.prepare.outputs.image }}
+      TAG: ${{ matrix.version.tag }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: versioned-digest-${{ matrix.version.tag }}-*
+          merge-multiple: true
+          path: digests
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Assemble the two-platform ${{ matrix.version.tag }} image index
+        run: |
+          amd64=$(cat "digests/${TAG}-amd64.txt")
+          arm64=$(cat "digests/${TAG}-arm64.txt")
+          for reference in "$amd64" "$arm64"; do
+            [[ "$reference" == "$IMAGE@sha256:"* ]]
+          done
+          docker buildx imagetools create --tag "$IMAGE:$TAG" "$amd64" "$arm64"
+          docker buildx imagetools inspect "$IMAGE:$TAG" --raw > "$TAG.json"
+          jq -e --arg amd64 "${amd64#*@}" --arg arm64 "${arm64#*@}" \
+            '.manifests | length == 2 and
+              any(.[]; .platform.os == "linux" and .platform.architecture == "amd64" and .digest == $amd64) and
+              any(.[]; .platform.os == "linux" and .platform.architecture == "arm64" and .digest == $arm64)' "$TAG.json"
+          printf 'Published `%s:%s` (linux/amd64 + linux/arm64).\n' \
+            "$IMAGE" "$TAG" >> "$GITHUB_STEP_SUMMARY"
+
+  update_latest:
+    name: Update :latest channel
+    needs: [prepare, publish]
+    if: needs.prepare.outputs.update_latest == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      packages: write
+    env:
+      IMAGE: ${{ needs.prepare.outputs.image }}
+      VERSIONS_JSON: ${{ needs.prepare.outputs.versions }}
+    steps:
+      - name: Choose the matrix's first tag as :latest
+        id: pick
+        run: |
+          tag=$(jq -er '.[0].tag' <<< "$VERSIONS_JSON")
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: versioned-digest-${{ steps.pick.outputs.tag }}-*
+          merge-multiple: true
+          path: digests
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Point :latest at the chosen version's two-platform manifest
+        env:
+          TAG: ${{ steps.pick.outputs.tag }}
+        run: |
+          amd64=$(cat "digests/${TAG}-amd64.txt")
+          arm64=$(cat "digests/${TAG}-arm64.txt")
+          docker buildx imagetools create --tag "$IMAGE:latest" "$amd64" "$arm64"
+          printf 'Updated `%s:latest` to track `%s:%s`.\n' "$IMAGE" "$IMAGE" "$TAG" >> "$GITHUB_STEP_SUMMARY"
