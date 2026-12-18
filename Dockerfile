@@ -1,6 +1,6 @@
 FROM ubuntu:20.04
 
-ARG VERSION_TAG=ArduPilot-4.6
+ARG VERSION_TAG=Plane-4.5.7
 
 # Install git 
 RUN apt-get update && apt-get install -y git; git config --global url."https://github.com/".insteadOf git://github.com/
@@ -36,7 +36,7 @@ RUN git checkout ${VERSION_TAG}
 RUN git submodule update --init --recursive
 
 # Install all prerequisites now
-RUN USER=atlas DEBIAN_FRONTEND=noninteractive Tools/environment_install/install-prereqs-ubuntu.sh -y
+RUN sed -i 's/PIP=pip3/PIP="python3 -m pip"/g' Tools/environment_install/install-prereqs-ubuntu.sh && USER=atlas DEBIAN_FRONTEND=noninteractive Tools/environment_install/install-prereqs-ubuntu.sh -y
 
 # Continue build instructions from https://github.com/ArduPilot/ardupilot/blob/master/BUILD.md
 RUN ./waf distclean
