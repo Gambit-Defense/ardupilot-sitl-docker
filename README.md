@@ -41,6 +41,21 @@ services:
       - 5760:5760
 ```
 
+Supported ArduPilot versions
+----------------------------
+
+These ArduPilot release tags are known to build and smoke-pass with this image.
+Build a specific version with `docker build --build-arg VERSION_TAG=<tag> .`.
+
+| ArduPilot release | `VERSION_TAG` | Status | Last verified image |
+| --- | --- | --- | --- |
+| 4.5.7 | `Copter-4.5.7` | Supported | `ghcr.io/gambit-defense/ardupilot-sitl-docker:4.5.7` |
+
+The Dockerfile's default `VERSION_TAG` tracks upstream dev and is not part of
+this support matrix. When the CI publish workflow lands it will publish a
+`ghcr.io/gambit-defense/ardupilot-sitl-docker:<version>` tag plus `:latest` for
+each supported version on merge to the default branch.
+
 Quick Start
 -----------
 
