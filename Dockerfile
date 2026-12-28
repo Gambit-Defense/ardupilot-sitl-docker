@@ -42,8 +42,11 @@ RUN sudo apt-get update && sudo apt-get install -y python3-pip \
  && python3 -m pip install --user --upgrade "pip>=23.1"
 ENV PATH="/home/atlas/.local/bin:${PATH}"
 
-# Install all prerequisites now
-RUN USER=atlas DEBIAN_FRONTEND=noninteractive Tools/environment_install/install-prereqs-ubuntu.sh -y
+# Focal's Python 3.8 cannot compile recent lxml sources. Use the newest
+# compatible wheel for this architecture, including on ARM64.
+RUN PIP_ONLY_BINARY=lxml USER=atlas DEBIAN_FRONTEND=noninteractive \
+    Tools/environment_install/install-prereqs-ubuntu.sh -y \
+ && python3 -c "from lxml import etree"
 
 # Continue build instructions from https://github.com/ArduPilot/ardupilot/blob/master/BUILD.md
 RUN ./waf distclean
