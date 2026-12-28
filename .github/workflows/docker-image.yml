@@ -6,6 +6,14 @@ on:
   pull_request:
     branches: [develop, master]
   workflow_dispatch:
+    inputs:
+      firmware:
+        description: Firmware to validate under a run-specific tag
+        type: choice
+        default: dockerfile
+        options:
+          - dockerfile
+          - Copter-4.5.7
 
 permissions:
   contents: read
@@ -20,6 +28,7 @@ jobs:
     outputs:
       source: ${{ steps.selection.outputs.source }}
       upstream: ${{ steps.selection.outputs.upstream }}
+      firmware: ${{ steps.selection.outputs.firmware }}
       image: ${{ steps.selection.outputs.image }}
       tag: ${{ steps.selection.outputs.tag }}
       publish: ${{ steps.selection.outputs.publish }}
@@ -31,12 +40,17 @@ jobs:
       - name: Freeze source and select a run-specific image tag
         id: selection
         env:
+          FIRMWARE: ${{ inputs.firmware }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           PR_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
         run: |
           source=$(git rev-parse HEAD)
           version=$(sed -n 's/^ARG VERSION_TAG=//p' Dockerfile)
+          if [[ "$FIRMWARE" == Copter-4.5.7 ]]; then
+            version=$FIRMWARE
+          fi
           test -n "$version"
+          echo "firmware=$version" >> "$GITHUB_OUTPUT"
           git init --bare "$RUNNER_TEMP/ardupilot-source"
           git -C "$RUNNER_TEMP/ardupilot-source" fetch --depth 1 --filter=blob:none \
             https://github.com/ArduPilot/ardupilot.git "$version"
@@ -79,6 +93,7 @@ jobs:
       TAG: ${{ needs.prepare.outputs.tag }}-${{ matrix.architecture }}
       SOURCE: ${{ needs.prepare.outputs.source }}
       UPSTREAM: ${{ needs.prepare.outputs.upstream }}
+      FIRMWARE: ${{ needs.prepare.outputs.firmware }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -103,6 +118,7 @@ jobs:
           docker build --platform "$PLATFORM" --build-arg "VERSION_TAG=$UPSTREAM" \
             --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
             --label "org.opencontainers.image.revision=$SOURCE" \
+            --label "ai.gambit.ardupilot.version=$FIRMWARE" \
             --label "ai.gambit.ardupilot.revision=$UPSTREAM" \
             --tag "$IMAGE:$TAG" .
       - name: Check native binaries and copter heartbeat

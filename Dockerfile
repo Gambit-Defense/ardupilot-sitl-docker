@@ -35,8 +35,18 @@ RUN git checkout ${VERSION_TAG}
 # Now start build instructions from http://ardupilot.org/dev/docs/setting-up-sitl-on-linux.html
 RUN git submodule update --init --recursive
 
-# Install all prerequisites now
-RUN USER=atlas DEBIAN_FRONTEND=noninteractive Tools/environment_install/install-prereqs-ubuntu.sh -y
+# Upgrade pip before running the ArduPilot prereqs script. Ubuntu 20.04 ships
+# pip 20.0.2, which crashes on PyPI listings that include non-PEP-440 versions
+# (packaging.version.InvalidVersion: '1.0.3.linux-x86_64'). Pip >= 23 skips them.
+RUN sudo apt-get update && sudo apt-get install -y python3-pip \
+ && python3 -m pip install --user --upgrade "pip>=23.1"
+ENV PATH="/home/atlas/.local/bin:${PATH}"
+
+# Focal's Python 3.8 cannot compile recent lxml sources. Use the newest
+# compatible wheel for this architecture, including on ARM64.
+RUN PIP_ONLY_BINARY=lxml USER=atlas DEBIAN_FRONTEND=noninteractive \
+    Tools/environment_install/install-prereqs-ubuntu.sh -y \
+ && python3 -c "from lxml import etree"
 
 # Continue build instructions from https://github.com/ArduPilot/ardupilot/blob/master/BUILD.md
 RUN ./waf distclean
