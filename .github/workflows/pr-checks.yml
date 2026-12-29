@@ -1,0 +1,68 @@
+name: Pull request checks
+
+'on':
+  pull_request:
+    branches: [develop, main, 'dev-sku-*']
+    types: [opened, reopened, synchronize, edited, ready_for_review, labeled, unlabeled]
+
+permissions: {}
+
+jobs:
+  title:
+    name: Validate PR Title
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - name: Require a conventional title and a ticket or NA
+        shell: python
+        run: |
+          import json
+          import os
+          import re
+
+          with open(os.environ["GITHUB_EVENT_PATH"]) as event:
+              pr = json.load(event)["pull_request"]
+          labels = {label["name"] for label in pr["labels"]}
+          automated = ("release-please--", "backport/", "comms-bump/", "scribe-bump/", "warden-bump/")
+          if labels & {"bot", "dependabot"} or pr["head"]["ref"].startswith(automated):
+              print("The automation owns this title.")
+          elif not re.fullmatch(
+              r"(?:feat|fix|deps|chore|docs|refactor|test)(?:\([^)]+\))?!?: .+ \((?:[A-Z]+-[0-9]+|NA)\)",
+              pr["title"],
+          ):
+              raise SystemExit("Use a title such as 'fix(sitl): check battery capacity (OPS-362)' or use (NA).")
+
+  checks:
+    name: Run checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: python -m pip install pre-commit==4.2.0
+      - run: pre-commit run --all-files --show-diff-on-failure
+
+  reservation:
+    name: Release version reservation
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - name: Block release PRs until a trusted allocator can reserve the version
+        shell: python
+        run: |
+          import json
+          import os
+
+          with open(os.environ["GITHUB_EVENT_PATH"]) as event:
+              branch = json.load(event)["pull_request"]["head"]["ref"]
+          if not branch:
+              raise SystemExit("Cannot determine the PR source branch.")
+          if branch.lower().startswith("release-please--"):
+              raise SystemExit("Release blocked. A trusted version reservation is required.")
+          print("This PR does not request a release version.")

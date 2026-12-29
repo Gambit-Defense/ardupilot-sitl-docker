@@ -16,7 +16,7 @@ Run
 
 `docker run -it --rm ghcr.io/gambit-defense/ardupilot-sitl-docker:latest`
 
-⚠️ **DEPRECATED:** This section is obsolete and no longer maintained.: 
+⚠️ **DEPRECATED:** This section is obsolete and no longer maintained.:
 DockerHub
 ---------
 
